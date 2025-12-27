@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+	<meta charset="UTF-8" />
+	<title>Stable Diffusion PNG Metadata Viewer</title>
+	<link href="pico.css" rel="stylesheet" type="text/css" />
+	<link href="style.css" rel="stylesheet" type="text/css" />
+</head>
+
+<body data-theme="light">
+
+
+	<div class="flex-row" style="justify-content: space-between;">
+		<h1>Stable Diffusion PNG Metadata Viewer</h1>
+		<span>
+			<label for="themeSelect" style="display:inline;">Theme</label>
+			<select id="themeSelect" style="width:fit-content;">
+			  <option value="system">System</option>
+			  <option value="light">Light</option>
+			  <option value="dark">Dark</option>
+			</select>
+		</span>
+	</div>
+
+
+	<!-- DROPZONE -->
+	<div id="dropzone" class="dropzone">
+		<div id="message"><strong>Drop PNG files here</strong><br />or click to select<br />All processing happens locally in your browser. Images are never uploaded anywhere.</div>
+		<input id="fileInput" class="file-input" type="file" accept="image/png" multiple />
+		<figure id="previewImage" class="image-dropped" style="display:none;">
+			<img id="previewImageIMG" alt="Image preview">
+			<figcaption><strong>Filename:</strong> <span id="fileInfo" class="file-info"></span></figcaption>
+		</figure>
+	</div>
+
+
+
+
+	<!-- <div class="filename"></div> -->
+	<div id="error" class="error"></div>
+
+
+
+	<!-- SUMMARY PANEL -->
+	<div class="panel" id="summaryPanel">
+		<h2>Summary</h2>
+		<div class="grid-row1">
+			<label for="prompt">Prompt</label>
+			<textarea id="prompt"></textarea>
+		</div>
+		<div class="grid-row1">
+			<label for="negPrompt">Negative Prompt</label>
+			<textarea id="negPrompt"></textarea>
+		</div>
+		<div class="grid-2">
+			<div>
+				<label for="modelHash">Model Hash</label>
+				<input type="text" id="modelHash">
+			</div>
+			<div>
+				<label for="modelName">Model Name</label>
+				<input type="text" id="modelName">
+			</div>
+		</div>
+		<div class="grid-2">
+			<div>
+				<label for="sampler">Sampler</label>
+				<input type="text" id="sampler">
+			</div>
+			<div>
+			  <label for="scheduler">Scheduler</label>
+			  <input type="text" id="scheduler">
+			</div>
+		</div>
+		<div class="grid-4">
+			<div>
+				<label for="size">Size</label>
+				<input type="text" id="size">
+			</div>
+			<div>
+				<label for="seed">Seed</label>
+				<input type="text" id="seed">
+			</div>
+			<div>
+				<label for="cfg">CFG Scale</label>
+				<input type="text" id="cfg">
+			</div>
+			<div>
+				<label for="steps">Steps</label>
+				<input type="text" id="steps">
+			</div>
+		</div>
+	</div>
+
+
+
+	<!-- RESULTS -->
+	<div class="results" id="results" style="display:none;">
+		<div class="panel">
+			<h2>Parsed Metadata <span id="detectedFlavor"></span></h2>
+			<table class="meta-table" id="parsedTable"></table>
+		</div>
+		<div class="panel">
+			<h2>Raw PNG Text Chunks</h2>
+			<pre id="rawChunks"></pre>
+		</div>
+	</div>
+
+	<script>
+/* --- PNG parsing and metadata extraction code --- */
+/* (This is the same logic you already tested, with the bug fix applied) */
+
+const dropzone = document.getElementById('dropzone');
+const fileInput = document.getElementById('fileInput');
+const errorEl = document.getElementById('error');
+const resultsEl = document.getElementById('results');
+const rawChunksEl = document.getElementById('rawChunks');
+const parsedTableEl = document.getElementById('parsedTable');
+const detectedFlavorEl = document.getElementById('detectedFlavor');
+const fileInfoEl = document.getElementById('fileInfo');
+
+/* Summary panel fields */
+const promptEl = document.getElementById('prompt');
+const negPromptEl = document.getElementById('negPrompt');
+const samplerEl = document.getElementById('sampler');
+const schedulerEl = document.getElementById('scheduler');
+const seedEl = document.getElementById('seed');
+const cfgEl = document.getElementById('cfg');
+const stepsEl = document.getElementById('steps');
+const sizeEl = document.getElementById('size');
+const modelHashEl = document.getElementById('modelHash');
+const modelNameEl = document.getElementById('modelName');
+
+// event listeners for textarea resize
+promptEl.addEventListener("input", () => autoResize(promptEl));
+negPromptEl.addEventListener("input", () => autoResize(negPromptEl));
+
+dropzone.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+
+dropzone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  dropzone.classList.add('dragover');
+});
+dropzone.addEventListener('dragleave', (e) => {
+  e.preventDefault();
+  dropzone.classList.remove('dragover');
+});
+dropzone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropzone.classList.remove('dragover');
+  handleFiles(e.dataTransfer.files);
+});
+
+function handleFiles(fileList) {
+  errorEl.textContent = '';
+  rawChunksEl.textContent = '';
+  parsedTableEl.innerHTML = '';
+  detectedFlavorEl.textContent = '';
+  fileInfoEl.textContent = '';
+
+  if (!fileList || fileList.length === 0) return;
+
+  const file = fileList[0];
+  if (file.type !== 'image/png') {
+    errorEl.textContent = 'Only PNG files are supported.';
+    return;
+  }
+
+  // Show preview image
+  //
+  const message = document.getElementById("message");
+  const preview = document.getElementById("previewImage");
+  const previewIMG = document.getElementById("previewImageIMG");
+  previewIMG.src = URL.createObjectURL(file);
+  preview.style.display = "flex";
+  message.style.display = "none";
+
+
+  fileInfoEl.textContent = `${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try {
+      const arrayBuffer = e.target.result;
+      const view = new DataView(arrayBuffer);
+      const chunks = extractPngTextChunks(view);
+
+      if (chunks.length === 0) {
+        errorEl.textContent = 'No PNG text metadata chunks found.';
+        resultsEl.style.display = 'none';
+        return;
+      }
+
+      resultsEl.style.display = 'grid';
+      displayRawChunks(chunks);
+      displayParsedMetadata(chunks);
+      fillSummaryPanel(chunks);
+
+    } catch (err) {
+      console.error(err);
+      errorEl.textContent = 'Failed to parse PNG metadata.';
+      resultsEl.style.display = 'none';
+    }
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+/* --- PNG chunk parsing --- */
+
+function extractPngTextChunks(view) {
+  const chunks = [];
+  const SIGNATURE = [0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A];
+
+  for (let i = 0; i < SIGNATURE.length; i++) {
+    if (view.getUint8(i) !== SIGNATURE[i]) {
+      throw new Error('Not a valid PNG file');
+    }
+  }
+
+  let offset = 8;
+  const len = view.byteLength;
+
+  while (offset < len) {
+    if (offset + 8 > len) break;
+    const chunkLength = view.getUint32(offset);
+    const chunkType = readAscii(view, offset + 4, 4);
+    const dataOffset = offset + 8;
+
+    if (dataOffset + chunkLength + 4 > len) break;
+
+    if (chunkType === 'tEXt') {
+      const data = readAscii(view, dataOffset, chunkLength);
+      const { key, value } = splitPngText(data);
+      chunks.push({ type: 'tEXt', key, value });
+    }
+
+    offset = dataOffset + chunkLength + 4;
+    if (chunkType === 'IEND') break;
+  }
+
+  return chunks;
+}
+
+function readAscii(view, offset, length) {
+  let s = '';
+  for (let i = 0; i < length; i++) {
+    s += String.fromCharCode(view.getUint8(offset + i));
+  }
+  return s;
+}
+
+function splitPngText(data) {
+  const idx = data.indexOf('\0');
+  if (idx === -1) return { key: '', value: data };
+  return {
+    key: data.slice(0, idx),
+    value: data.slice(idx + 1)
+  };
+}
+
+/* --- Display raw chunks --- */
+
+function displayRawChunks(chunks) {
+  const lines = [];
+  for (const c of chunks) {
+    lines.push(`[${c.type}] ${c.key}:`);
+    lines.push(c.value);
+    lines.push('');
+  }
+  rawChunksEl.textContent = lines.join('\n');
+}
+
+/* --- Parsed metadata table --- */
+
+function displayParsedMetadata(chunks) {
+  parsedTableEl.innerHTML = '';
+
+  const fields = {};
+  const paramChunk = chunks.find(c => c.key.toLowerCase() === 'parameters');
+  const sdMetaChunk = chunks.find(c => c.key.toLowerCase() === 'sd-metadata');
+  const comfyPromptChunk = chunks.find(c => c.key.toLowerCase() === 'prompt');
+
+  if (paramChunk) fields['Prompt / Parameters'] = paramChunk.value;
+  if (sdMetaChunk) fields['Stable Diffusion metadata (JSON)'] = sdMetaChunk.value;
+  if (comfyPromptChunk) fields['ComfyUI prompt/workflow (JSON)'] = comfyPromptChunk.value;
+
+  const flavor = detectFlavor(chunks);
+  detectedFlavorEl.textContent = flavor.label;
+  if (flavor.badge) {
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = flavor.badge;
+    detectedFlavorEl.appendChild(badge);
+  }
+
+  for (const [label, value] of Object.entries(fields)) {
+    const tr = document.createElement('tr');
+    const th = document.createElement('th');
+    th.textContent = label;
+    const td = document.createElement('td');
+    td.innerHTML = '<pre>' + escapeHtml(value) + '</pre>';
+    tr.appendChild(th);
+    tr.appendChild(td);
+    parsedTableEl.appendChild(tr);
+  }
+}
+
+/* --- Summary panel extraction --- */
+
+function fillSummaryPanel(chunks) {
+  promptEl.value = '';
+  negPromptEl.value = '';
+  samplerEl.value = '';
+  schedulerEl.value = "";
+  seedEl.value = '';
+  cfgEl.value = '';
+  stepsEl.value = '';
+  sizeEl.value = '';
+  modelHashEl.value = '';
+  modelNameEl.value = '';
+
+  const paramChunk = chunks.find(c => c.key.toLowerCase() === 'parameters');
+  const comfyChunk = chunks.find(c => c.key.toLowerCase() === 'prompt');
+
+  if (paramChunk) parseA1111(paramChunk.value);
+  if (comfyChunk) parseComfyUI(comfyChunk.value);
+  // resize textarea
+  autoResize(promptEl);
+  autoResize(negPromptEl);
+}
+
+function parseA1111(text) {
+  const negIndex = text.indexOf("Negative prompt:");
+  if (negIndex !== -1) {
+    // Everything before "Negative prompt:" = main prompt
+    promptEl.value = text.slice(0, negIndex).trim();
+
+    // Everything after "Negative prompt:" (up to the next blank line or end)
+    const afterNeg = text.slice(negIndex + "Negative prompt:".length);
+    // Split by lines, but keep all lines until we hit an empty line or the "Steps:" line
+    const negLines = [];
+    for (const line of afterNeg.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) break;
+      if (/^Steps:\s*\d+/i.test(trimmed)) break;
+      negLines.push(line);
+    }
+    negPromptEl.value = negLines.join("\n").trim();
+  } else {
+    promptEl.value = text.trim();
+    negPromptEl.value = "";
+  }
+
+  const lines = text.split("\n");
+  const lastLine = lines[lines.length - 1];
+
+  const stepsMatch   = lastLine.match(/Steps:\s*(\d+)/i);
+  const samplerMatch = lastLine.match(/Sampler:\s*([^,]+)/i);
+  const scheduleMatch = lastLine.match(/Schedule type:\s*([^,]+)/i);
+  const cfgMatch     = lastLine.match(/CFG scale:\s*([^,]+)/i);
+  const seedMatch    = lastLine.match(/Seed:\s*([^,]+)/i);
+  const sizeMatch    = lastLine.match(/Size:\s*([^,]+)/i);
+  // Model name: anything after "Model:" up to the "[" for hash (if present)
+  // const modelMatch   = lastLine.match(/Model:\s*([^\[]+)/i);
+  // Hash: hex inside []
+  // const hashMatch    = lastLine.match(/\[([0-9a-fA-F]+)\]/);
+  // New 2023+ hash format
+  const hashMatchNew = lastLine.match(/Model hash:\s*([0-9a-fA-F]+)/i);
+  // Old pre-2023 hash format
+  const hashMatchOld = lastLine.match(/\[([0-9a-fA-F]{8,})\]/);
+  // Use whichever exists
+  const modelHash = hashMatchNew?.[1] || hashMatchOld?.[1] || "";
+  const modelMatch = lastLine.match(/Model:\s*([^,\[]+)/i);
+
+
+
+
+  if (stepsMatch)   stepsEl.value     = stepsMatch[1];
+  if (samplerMatch) samplerEl.value   = samplerMatch[1].trim();
+  if (scheduleMatch) schedulerEl.value = scheduleMatch[1].trim();
+  if (cfgMatch)     cfgEl.value       = cfgMatch[1];
+  if (seedMatch)    seedEl.value      = seedMatch[1];
+  if (sizeMatch)    sizeEl.value      = sizeMatch[1];
+  if (modelMatch)   modelNameEl.value = modelMatch[1].trim();
+  if (hashMatch)    modelHashEl.value = hashMatch[1];
+}
+
+
+function parseComfyUI(jsonText) {
+  try {
+    const data = JSON.parse(jsonText);
+
+    for (const key in data) {
+      const node = data[key];
+
+      if (node.class_type === "CLIPTextEncode") {
+        if (!promptEl.value) promptEl.value = node.inputs.text || "";
+      }
+
+      if (node.class_type === "KSampler") {
+        if (node.inputs.seed !== undefined) seedEl.value = node.inputs.seed;
+        if (node.inputs.steps !== undefined) stepsEl.value = node.inputs.steps;
+        if (node.inputs.cfg !== undefined) cfgEl.value = node.inputs.cfg;
+        if (node.inputs.sampler_name) samplerEl.value = node.inputs.sampler_name;
+      }
+      if (node.class_type === "KSampler") {
+        if (node.inputs.scheduler) {
+          schedulerEl.value = node.inputs.scheduler;
+        } else if (node.inputs.schedule) {
+          schedulerEl.value = node.inputs.schedule;
+        }
+      }
+
+
+      if (node.class_type === "CheckpointLoaderSimple") {
+        if (node.inputs.ckpt_name) modelNameEl.value = node.inputs.ckpt_name;
+      }
+
+      if (node.inputs.width && node.inputs.height) {
+        sizeEl.value = `${node.inputs.width}x${node.inputs.height}`;
+      }
+    }
+  } catch (e) {
+    console.warn("Invalid ComfyUI JSON");
+  }
+}
+
+/* --- Flavor detection --- */
+
+function detectFlavor(chunks) {
+  const lowerKeys = chunks.map(c => c.key.toLowerCase());
+  const hasParameters = lowerKeys.includes('parameters');
+  const hasPrompt = lowerKeys.includes('prompt');
+
+  if (hasParameters) return { label: 'Automatic1111 / Forge style metadata', badge: 'A1111' };
+  if (hasPrompt) return { label: 'ComfyUI style metadata', badge: 'ComfyUI' };
+  return { label: 'Stable Diffusion metadata detected', badge: '' };
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+
+// resize the prompt textarea
+function autoResize(el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; }
+
+
+
+/* --- Theme Handling (Light / Dark / System) --- */
+
+const themeSelect = document.getElementById("themeSelect");
+
+// Apply a theme mode
+function applyTheme(mode) {
+  if (mode === "light") {
+    document.body.setAttribute("data-theme", "light");
+  } else if (mode === "dark") {
+    document.body.setAttribute("data-theme", "dark");
+  } else {
+    // System mode
+    const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    document.body.setAttribute("data-theme", prefersDark ? "dark" : "light");
+  }
+}
+
+// Load saved theme or default to system
+const savedTheme = localStorage.getItem("sdTheme") || "system";
+themeSelect.value = savedTheme;
+applyTheme(savedTheme);
+
+// Listen for dropdown changes
+themeSelect.addEventListener("change", () => {
+  const mode = themeSelect.value;
+  localStorage.setItem("sdTheme", mode);
+  applyTheme(mode);
+});
+
+// React to OS theme changes when in system mode
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  if (themeSelect.value === "system") {
+    applyTheme("system");
+  }
+});
+
+
+</script>
+
+</body>
+
+</html>
